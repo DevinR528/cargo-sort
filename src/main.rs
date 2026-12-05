@@ -109,6 +109,16 @@ fn write_yellow<S: Display>(highlight: &str, msg: S, quiet: u8) -> IoResult<()> 
     writeln!(stderr, "{msg}").map_err(Into::into)
 }
 
+/// Whether `raw` is `output`, give or take the final newline. The output always ends in
+/// a newline, so a file without one would otherwise never count as sorted.
+fn same_but_final_newline(raw: &str, output: &str) -> bool {
+    raw == output
+        || output
+            .strip_suffix('\n')
+            .map(|output| output.strip_suffix('\r').unwrap_or(output))
+            == Some(raw)
+}
+
 struct ProcessedToml {
     is_sorted: bool,
     is_formatted: bool,
@@ -129,7 +139,7 @@ fn process_toml(
     // the raw input for comparison's sake only (formatting checking/fix is
     // unaffected).
     let toml_normalized = toml_raw.replace("\r\n", "\n");
-    let is_sorted = toml_normalized == sorted_only;
+    let is_sorted = same_but_final_newline(&toml_normalized, &sorted_only);
 
     let (final_output, is_formatted) = if !no_format || check_format {
         fmt::fmt_toml(&mut sorted, config);
@@ -212,7 +222,7 @@ fn check_toml(path: &str, cli: &Cli, config: &Config) -> IoResult<bool> {
         return Ok(result.is_sorted && (!cli.check_format || result.is_formatted));
     }
 
-    let has_changes = toml_raw != result.final_output;
+    let has_changes = !same_but_final_newline(&toml_raw, &result.final_output);
     if has_changes {
         std::fs::write(&path, &result.final_output)?;
         write_green(
@@ -739,6 +749,40 @@ mod tests {
         let result = process_toml(toml, false, false, true, &config);
         assert!(result.is_sorted);
         assert!(!result.is_formatted);
+    }
+
+    #[test]
+    fn sorted_without_final_newline_detected_as_sorted() {
+        let toml = "[dependencies]\nbar = \"1\"\nfoo = \"1\"";
+        let config = Config::default();
+        let result = process_toml(toml, false, false, false, &config);
+        assert!(result.is_sorted);
+        assert!(result.is_formatted);
+    }
+
+    #[test]
+    fn unsorted_without_final_newline_detected_as_unsorted() {
+        let toml = "[dependencies]\nfoo = \"1\"\nbar = \"1\"";
+        let config = Config::default();
+        let result = process_toml(toml, false, false, false, &config);
+        assert!(!result.is_sorted);
+    }
+
+    #[test]
+    fn crlf_without_final_newline_detected_as_sorted() {
+        let toml = "[dependencies]\r\nbar = \"1\"\r\nfoo = \"1\"";
+        let config = Config::default();
+        let result = process_toml(toml, false, false, false, &config);
+        assert!(result.is_sorted);
+    }
+
+    #[test]
+    fn final_newline_is_ignored_when_comparing() {
+        assert!(same_but_final_newline("a = 1", "a = 1\n"));
+        assert!(same_but_final_newline("a = 1", "a = 1\r\n"));
+        assert!(same_but_final_newline("a = 1\n", "a = 1\n"));
+        assert!(!same_but_final_newline("a = 1", "a = 2\n"));
+        assert!(!same_but_final_newline("a = 1\n\n", "a = 1\n"));
     }
 
     #[test]
