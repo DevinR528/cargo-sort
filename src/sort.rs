@@ -224,18 +224,7 @@ fn gather_headings(table: &Table, keys: &mut Vec<Heading>, depth: usize) {
     }
     for (head, item) in table.iter() {
         match item {
-            Item::Value(_) => {
-                if keys.last().is_some_and(|h| matches!(h, Heading::Complete(_))) {
-                    continue;
-                }
-                let next = match keys.pop().unwrap() {
-                    Heading::Next(segs) => Heading::Complete(segs),
-                    _complete => unreachable!("the above if check prevents this"),
-                };
-                keys.push(next);
-                continue;
-            }
-            Item::Table(table) => {
+            Item::Table(table) if !table.is_dotted() => {
                 let next = match keys.pop().unwrap() {
                     Heading::Next(mut segs) => {
                         segs.push(head.into());
@@ -255,6 +244,17 @@ fn gather_headings(table: &Table, keys: &mut Vec<Heading>, depth: usize) {
                 };
                 keys.push(next);
                 gather_headings(table, keys, depth + 1);
+            }
+            Item::Value(_) | Item::Table(_) => {
+                if keys.last().is_some_and(|h| matches!(h, Heading::Complete(_))) {
+                    continue;
+                }
+                let next = match keys.pop().unwrap() {
+                    Heading::Next(segs) => Heading::Complete(segs),
+                    _complete => unreachable!("the above if check prevents this"),
+                };
+                keys.push(next);
+                continue;
             }
             Item::ArrayOfTables(_arr) => unreachable!("no [[heading]] are sorted"),
             Item::None => unreachable!("an empty table will not be sorted"),
@@ -355,13 +355,15 @@ fn sort_by_ordering(
             .iter()
             .filter(|((_s, key), headings)| {
                 key == heading
-                    || headings.iter().any(|h| {
-                        if let Heading::Complete(segs) = h {
-                            segs.iter().any(|seg| seg == heading)
-                        } else {
-                            false
-                        }
-                    })
+                    || (key == TARGET
+                        && headings.iter().any(|h| {
+                            matches!(
+                                h,
+                                Heading::Complete(segs)
+                                    if segs.get(2).map(String::as_str)
+                                        == Some(heading.as_str())
+                            )
+                        }))
             })
             .collect();
 
@@ -386,29 +388,7 @@ fn sort_by_ordering(
             None
         }
 
-        fn extract_heading_segments(headings: &[Heading], heading: &str) -> String {
-            headings
-                .iter()
-                .filter_map(|h| {
-                    if let Heading::Complete(segs) = h {
-                        return join_segs_around_heading(segs, heading);
-                    }
-                    None
-                })
-                .max_by_key(|s| s.len())
-                .unwrap_or_default()
-        }
-
-        matches.sort_by(|((_, a_key), a_headings), ((_, b_key), b_headings)| {
-            let a1_longest = extract_heading_segments(a_headings, heading);
-            let b1_longest = extract_heading_segments(b_headings, heading);
-            let ord = a1_longest.cmp(&b1_longest);
-            if ord == Ordering::Equal {
-                a_key.cmp(b_key)
-            } else {
-                ord
-            }
-        });
+        matches.sort_by_key(|((_, key), _)| (key == TARGET, key.as_str()));
 
         if !matches.is_empty() {
             for &((_, key), to_sort_headings) in &matches {
@@ -417,8 +397,9 @@ fn sort_by_ordering(
                     .filter(|h| {
                         if let Heading::Complete(segs) = h {
                             if key == TARGET {
-                                // Get rid of the items that do not contain the heading
-                                return segs.iter().any(|seg| seg == heading);
+                                // Get rid of the items that do not match the heading
+                                return segs.get(2).map(String::as_str)
+                                    == Some(heading.as_str());
                             } else {
                                 return true;
                             }
@@ -452,8 +433,10 @@ fn sort_by_ordering(
                 }
             }
         } else if let Some(tab) = toml.as_table_mut()[heading].as_table_mut() {
-            tab.set_position(Some(idx));
-            idx += 1;
+            if !tab.is_implicit() && !tab.is_dotted() {
+                tab.set_position(Some(idx));
+                idx += 1;
+            }
             walk_tables_set_position(tab, &mut idx);
         } else if let Some(arrtab) = toml.as_table_mut()[heading].as_array_of_tables_mut()
         {
@@ -470,8 +453,13 @@ fn walk_tables_set_position(table: &mut Table, idx: &mut isize) {
     for (_, item) in table.iter_mut() {
         match item {
             Item::Table(tab) => {
-                tab.set_position(Some(*idx));
-                *idx += 1;
+                if tab.is_dotted() {
+                    continue;
+                }
+                if !tab.is_implicit() {
+                    tab.set_position(Some(*idx));
+                    *idx += 1;
+                }
                 walk_tables_set_position(tab, idx);
             }
             Item::ArrayOfTables(arr) => {
@@ -620,5 +608,208 @@ xwt-core = \"0.9\"
             ],
         );
         assert_ne!(input, sorted.to_string());
+    }
+
+    fn default_order() -> Vec<String> {
+        crate::fmt::DEF_TABLE_ORDER.iter().map(|&s| s.to_owned()).collect()
+    }
+
+    #[test]
+    fn target_tables_with_dotted_workspace_deps_stay_after_dependencies() {
+        let input = "\
+[package]
+name = \"demo\"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = \"demo\"
+path = \"src/main.rs\"
+
+[features]
+default = []
+
+[dependencies]
+foo.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(any(target_os = \"linux\", target_os = \"macos\"))'.dependencies]
+semver.workspace = true
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+bar.workspace = true
+
+[dev-dependencies]
+qux.workspace = true
+baz.workspace = true
+
+[lints]
+workspace = true
+";
+        let expected = "\
+[package]
+name = \"demo\"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = \"demo\"
+path = \"src/main.rs\"
+
+[features]
+default = []
+
+[dependencies]
+anyhow.workspace = true
+foo.workspace = true
+
+[target.'cfg(any(target_os = \"linux\", target_os = \"macos\"))'.dependencies]
+nix.workspace = true
+semver.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+bar.workspace = true
+windows-sys.workspace = true
+
+[dev-dependencies]
+baz.workspace = true
+qux.workspace = true
+
+[lints]
+workspace = true
+";
+        let order = default_order();
+        let sorted = super::sort_toml(input, MATCHER, false, &order).to_string();
+        assert_eq(expected, &sorted);
+        let resorted = super::sort_toml(&sorted, MATCHER, false, &order).to_string();
+        assert_eq(expected, &resorted);
+    }
+
+    #[test]
+    fn dependencies_subtable_precedes_target_dependencies() {
+        let input = "\
+[package]
+name = \"demo\"
+version = \"0.1.0\"
+
+[features]
+default = []
+
+[target.'cfg(unix)'.dependencies]
+libc = \"0.2\"
+
+[target.'cfg(unix)'.dependencies.features]
+version = \"0.1\"
+
+[dependencies]
+anyhow = \"1.0\"
+
+[dependencies.unicode-segmentation]
+version = \"1.0\"
+";
+        let expected = "\
+[package]
+name = \"demo\"
+version = \"0.1.0\"
+
+[features]
+default = []
+
+[dependencies]
+anyhow = \"1.0\"
+
+[dependencies.unicode-segmentation]
+version = \"1.0\"
+
+[target.'cfg(unix)'.dependencies]
+libc = \"0.2\"
+
+[target.'cfg(unix)'.dependencies.features]
+version = \"0.1\"
+";
+        let order = default_order();
+        let sorted = super::sort_toml(input, MATCHER, false, &order);
+        assert_eq(expected, sorted);
+    }
+
+    #[test]
+    fn target_only_dependencies_do_not_split_test_tables() {
+        let input = "\
+[package]
+name = \"app\"
+version.workspace = true
+
+[[bin]]
+name = \"app\"
+path = \"src/main.rs\"
+
+[[test]]
+name = \"test_a\"
+harness = false
+
+[[test]]
+name = \"test_b\"
+harness = false
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+foo.workspace = true
+
+[target.'cfg(target_os = \"linux\")'.dependencies]
+nix.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+pkg-config.workspace = true
+cc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true
+";
+        let expected = "\
+[package]
+name = \"app\"
+version.workspace = true
+
+[[bin]]
+name = \"app\"
+path = \"src/main.rs\"
+
+[target.'cfg(target_os = \"linux\")'.dependencies]
+libc.workspace = true
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+foo.workspace = true
+windows.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+pkg-config.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true
+
+[[test]]
+name = \"test_a\"
+harness = false
+
+[[test]]
+name = \"test_b\"
+harness = false
+
+[lints]
+workspace = true
+";
+        let order = default_order();
+        let sorted = super::sort_toml(input, MATCHER, false, &order).to_string();
+        assert_eq(expected, &sorted);
+        let resorted = super::sort_toml(&sorted, MATCHER, false, &order).to_string();
+        assert_eq(expected, &resorted);
     }
 }
