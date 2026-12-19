@@ -309,7 +309,20 @@ fn sort_by_group(table: &mut Table) {
 
         for (idx, (mut k, v)) in group.into_iter().enumerate() {
             if idx == 0 {
-                if let Some(group_decor) = group_decor.clone() {
+                if let Some(mut group_decor) = group_decor.clone() {
+                    // The new first key may have its own comment after the group header.
+                    if let Some(comment) = k
+                        .leaf_decor()
+                        .prefix()
+                        .and_then(RawString::as_str)
+                        .filter(|prefix| prefix.contains('#'))
+                    {
+                        let header = group_decor
+                            .prefix()
+                            .and_then(RawString::as_str)
+                            .unwrap_or_default();
+                        group_decor.set_prefix(format!("{header}{comment}"));
+                    }
                     k = k.with_leaf_decor(group_decor);
                 }
             }
@@ -568,6 +581,29 @@ xwt-core = \"0.9\"
         let input = fs::read_to_string("examp/right.toml").unwrap();
         let sorted = super::sort_toml(&input, MATCHER, true, &[]);
         assert_eq(input, sorted);
+    }
+
+    #[test]
+    fn grouped_sort_keeps_comment_on_new_first_dependency() {
+        let input = r#"[dependencies]
+z = "1"
+
+# Serialization
+serde_json = "1"
+# Keep derive support enabled.
+serde = { version = "1", features = ["derive"] }
+"#;
+        let expected = r#"[dependencies]
+z = "1"
+
+# Serialization
+# Keep derive support enabled.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+"#;
+        let sorted = super::sort_toml(input, MATCHER, true, &[]).to_string();
+        assert_eq!(sorted, expected);
+        assert_eq!(super::sort_toml(&sorted, MATCHER, true, &[]).to_string(), sorted);
     }
 
     #[test]
