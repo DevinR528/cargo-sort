@@ -79,7 +79,7 @@ fn unlisted_member_is_checked_with_several_paths() {
     let out = tree.run("ws", &["-w", "--check", ".", "extra"]);
     assert_eq!(checked(&out), [".", "extra", "a", "b"]);
     assert!(
-        stderr(&out).contains("Dependencies for b are not sorted"),
+        stderr(&out).contains("Cargo.toml for b is not sorted"),
         "{}",
         stderr(&out)
     );
@@ -101,7 +101,7 @@ fn members_of_every_workspace_are_checked() {
     let out = tree.run(".", &["-w", "--check", "ws", "ws2"]);
     assert_eq!(checked(&out), ["ws", "ws2", "a", "c", "d"]);
     assert!(
-        stderr(&out).contains("Dependencies for d are not sorted"),
+        stderr(&out).contains("Cargo.toml for d is not sorted"),
         "{}",
         stderr(&out)
     );
@@ -135,7 +135,7 @@ fn manifest_reached_twice_is_checked_once() {
     let tree = issue_139_tree("reached-twice");
     let out = tree.run("ws", &["-w", "--check", ".", "b", "./"]);
     assert_eq!(checked(&out), [".", "b", "a"]);
-    assert_eq!(stderr(&out).matches("Dependencies for b are not sorted").count(), 1);
+    assert_eq!(stderr(&out).matches("Cargo.toml for b is not sorted").count(), 1);
     assert!(!out.status.success());
 }
 
@@ -159,4 +159,29 @@ fn paths_without_workspace_flag_are_checked_as_given() {
     let out = tree.run("ws", &["--check", ".", "extra"]);
     assert_eq!(checked(&out), [".", "extra"]);
     assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// Issue #46: an unsorted workspace list must not be reported as unsorted dependencies.
+#[test]
+fn unsorted_workspace_list_is_reported_as_unsorted_manifest() {
+    for (name, manifest) in [
+        ("members", "[workspace]\nmembers = [\"b\", \"a\"]\n"),
+        (
+            "exclude",
+            "[workspace]\nmembers = [\"a\", \"b\"]\nexclude = [\"d\", \"c\"]\n",
+        ),
+    ] {
+        let tree = Tree::new(
+            &format!("issue-46-{name}"),
+            &[("ws", manifest), ("ws/a", SORTED), ("ws/b", SORTED)],
+        );
+        let out = tree.run("ws", &["--check"]);
+        let err = stderr(&out);
+        assert!(
+            err.contains("Cargo.toml for ws is not sorted"),
+            "{name}: {err}"
+        );
+        assert!(!err.contains("Dependencies for"), "{name}: {err}");
+        assert!(!out.status.success(), "{name}");
+    }
 }
