@@ -182,7 +182,7 @@ fn check_toml(path: &str, cli: &Cli, config: &Config) -> IoResult<bool> {
         if !result.is_sorted {
             write_red(
                 "error: ",
-                format!("Dependencies for {} are not sorted", krate.to_string_lossy()),
+                format!("Cargo.toml for {} is not sorted", krate.to_string_lossy()),
                 cli.quiet,
             )?;
         }
