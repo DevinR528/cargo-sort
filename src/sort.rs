@@ -65,6 +65,18 @@ pub(crate) fn sort_toml(
 ) -> DocumentMut {
     let mut ordering = ordering.to_owned();
     let mut toml = input.parse::<DocumentMut>().unwrap();
+
+    // The table at the top of the file has no blank line above it. Add one while sorting
+    // so it stays separated from the table before it if it is moved down.
+    let mut blank_line_added = false;
+    if let Some(decor) = first_table_decor(&mut toml) {
+        let prefix = decor.prefix().and_then(RawString::as_str).unwrap_or("");
+        if !prefix.starts_with(['\r', '\n']) {
+            decor.set_prefix(format!("\n{prefix}"));
+            blank_line_added = true;
+        }
+    }
+
     // This takes care of `[workspace] members = [...]`
     for (heading, key) in matcher.heading_key {
         // Since this `&mut toml[&heading]` is like
@@ -143,7 +155,46 @@ pub(crate) fn sort_toml(
         sort_by_ordering(&ordering, &heading_order, &mut toml);
     }
 
+    if blank_line_added {
+        if let Some(decor) = first_table_decor(&mut toml) {
+            let prefix = decor.prefix().and_then(RawString::as_str).unwrap_or("");
+            decor.set_prefix(prefix.trim_start_matches(['\r', '\n']).to_owned());
+        }
+    }
+
     toml
+}
+
+/// The whitespace and comments above the first `[heading]` in the file.
+fn first_table_decor(toml: &mut DocumentMut) -> Option<&mut Decor> {
+    let (_, path) = first_table_path(toml.as_table())?;
+    let mut table = toml.as_table_mut();
+    for key in &path {
+        table = match table.get_mut(key)? {
+            Item::ArrayOfTables(array) => array.get_mut(0)?,
+            item => item.as_table_mut()?,
+        };
+    }
+    Some(table.decor_mut())
+}
+
+/// The position and path of the first `[heading]` below `table`.
+fn first_table_path(table: &Table) -> Option<(isize, Vec<String>)> {
+    let headings = table.iter().filter_map(|(key, item)| {
+        let table = match item {
+            Item::ArrayOfTables(array) => array.get(0)?,
+            item => item.as_table()?,
+        };
+        let own_heading = table
+            .position()
+            .filter(|_| !table.is_implicit() && !table.is_dotted())
+            .map(|position| (position, Vec::new()));
+        let (position, mut path) =
+            own_heading.into_iter().chain(first_table_path(table)).min()?;
+        path.insert(0, key.to_owned());
+        Some((position, path))
+    });
+    headings.min_by_key(|(position, _)| *position)
 }
 
 fn nested_tables_with_key<'a>(
@@ -560,6 +611,36 @@ web-wt-sys = \"0.3\"
 xwt-core = \"0.9\"
 ";
         let sorted = super::sort_toml(input, MATCHER, false, &[]);
+        assert_eq(expected, sorted);
+    }
+
+    #[test]
+    fn issue_35_moved_tables_are_separated_by_a_blank_line() {
+        let input = "\
+# Comment
+[workspace.dependencies]
+bar = \"1\"
+
+[[bin]]
+name = \"foo\"
+
+[package]
+name = \"foo\"
+";
+        let expected = "\
+[package]
+name = \"foo\"
+
+# Comment
+[workspace.dependencies]
+bar = \"1\"
+
+[[bin]]
+name = \"foo\"
+";
+        let o = crate::fmt::DEF_TABLE_ORDER;
+        let o = o.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let sorted = super::sort_toml(input, MATCHER, false, &o);
         assert_eq(expected, sorted);
     }
 
